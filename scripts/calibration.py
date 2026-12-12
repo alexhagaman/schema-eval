@@ -36,6 +36,7 @@ def expected_calibration_error(
             ece += (count / n) * abs((y_sum / count) - (p_sum / count))
     return round(ece, 6)
 
+
 def infer_schema(records: Sequence[dict[str, Any]]) -> dict[str, str]:
     """Infer dominant JSON field types from truth objects."""
     type_counts: dict[str, Counter[str]] = {}
@@ -50,6 +51,7 @@ def infer_schema(records: Sequence[dict[str, Any]]) -> dict[str, str]:
             type_counts.setdefault(field, Counter())[kind] += 1
 
     return {field: counts.most_common(1)[0][0] for field, counts in type_counts.items()}
+
 
 def evaluate_fields(
     records: Sequence[dict[str, Any]],
@@ -81,6 +83,7 @@ def evaluate_fields(
         out[f] = {"precision": round(p, 4), "recall": round(r, 4), "f1": round(f1, 4)}
     return out
 
+
 def fit_temperature(
     logits: Sequence[float],
     labels: Sequence[int],
@@ -109,6 +112,7 @@ def fit_temperature(
 
     calibrated = [round(sigmoid(z / best_t), 6) for z in logits]
     return round(best_t, 4), calibrated
+
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(

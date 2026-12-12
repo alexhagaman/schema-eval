@@ -14,6 +14,7 @@ def test_ece_and_temperature_scaling():
     assert temp > 1.0
     assert len(cal_probs) == len(logits)
 
+
 def test_infer_schema_and_evaluate_fields():
     records = [
         {"pred": {"name": "A", "tags": ["x"]}, "truth": {"name": "A", "tags": ["x"]}},
