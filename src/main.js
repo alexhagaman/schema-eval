@@ -1,8 +1,6 @@
 import { parseEvalText } from "./loader.js";
-import { evaluateFields, evaluateClassification } from "./metrics.js";
+import { inferSchema, evaluateFields, evaluateClassification } from "./metrics.js";
 import { renderCurvesSvg, renderEceSvg } from "./charts.js";
-
-const SCHEMA = { entity: "string", amount: "number", tags: "array" };
 
 const SAMPLE_JSONL = [
   { id: "r1", pred: { entity: "Acme", amount: 120, tags: ["saas"] }, truth: { entity: "Acme", amount: 120, tags: ["saas"] }, prob: 0.94, label: 1 },
@@ -28,20 +26,61 @@ const els = {
   confusionView: document.getElementById("confusion-view"),
   curvesView: document.getElementById("curves-view"),
   eceView: document.getElementById("ece-view"),
+  sliceTitle: document.getElementById("slice-title"),
+  sliceBody: document.getElementById("slice-body"),
 };
 
 let records = parseEvalText(SAMPLE_JSONL);
-const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let activeSlice = null; // { kind: "field" | "bucket", key: string }
+
+const escapeHtml = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function renderSlice(ext, cls) {
+  if (!activeSlice) {
+    els.sliceTitle.textContent = "Error Slice Inspector";
+    els.sliceBody.innerHTML = `<p class="muted">Click any field row or confusion-matrix cell above to inspect matching records.</p>`;
+    return;
+  }
+
+  let items = [];
+  if (activeSlice.kind === "field") {
+    const rowMeta = ext.rows.find((r) => r.field === activeSlice.key);
+    els.sliceTitle.textContent = `Field Mismatches: ${activeSlice.key} (${rowMeta?.errors.length ?? 0})`;
+    items = (rowMeta?.errors ?? []).map((e) => ({ row: e.row, tag: e.reason }));
+  } else {
+    const rows = cls.buckets[activeSlice.key] ?? [];
+    els.sliceTitle.textContent = `Confusion Bucket: ${activeSlice.key} (${rows.length})`;
+    items = rows.map((row) => ({ row, tag: `prob ${row.prob.toFixed(2)} · label ${row.label}` }));
+  }
+
+  if (items.length === 0) {
+    els.sliceBody.innerHTML = `<p class="muted">No records in this slice.</p>`;
+    return;
+  }
+
+  els.sliceBody.innerHTML = items.map(({ row, tag }) => `
+    <div class="slice-card">
+      <div class="slice-meta"><span>id: ${escapeHtml(row.id)}</span><span>${escapeHtml(tag)}</span></div>
+      <div class="slice-diff">
+        <div><span class="muted">pred</span><pre>${escapeHtml(JSON.stringify(row.pred, null, 2))}</pre></div>
+        <div><span class="muted">truth</span><pre>${escapeHtml(JSON.stringify(row.truth, null, 2))}</pre></div>
+      </div>
+    </div>
+  `).join("");
+}
 
 function render() {
   const thresh = Number(els.threshold.value);
   els.threshVal.textContent = thresh.toFixed(2);
 
-  const ext = evaluateFields(records, SCHEMA);
+  const schema = inferSchema(records);
+  const ext = evaluateFields(records, schema);
   const cls = evaluateClassification(records, thresh);
 
   els.scorecard.innerHTML = `
     <span>Rows: <strong>${records.length}</strong></span>
+    <span>Fields (inferred): <strong>${Object.keys(schema).length}</strong></span>
     <span>Schema Valid: <strong>${(ext.schemaValidRate * 100).toFixed(1)}%</strong></span>
     <span>Macro F1: <strong>${ext.macroF1.toFixed(3)}</strong></span>
     <span>ROC-AUC: <strong>${cls.auc.toFixed(3)}</strong></span>
@@ -50,38 +89,62 @@ function render() {
 
   els.fieldTable.innerHTML = `
     <table>
-      <thead><tr><th>Field</th><th>Precision</th><th>Recall</th><th>F1</th><th>Type Err</th></tr></thead>
+      <thead><tr><th>Field</th><th>Type</th><th>Precision</th><th>Recall</th><th>F1</th><th>Type Err</th></tr></thead>
       <tbody>
-        ${ext.rows.map((r) => `
-          <tr>
-            <td class="mono">${escapeHtml(r.field)}</td>
-            <td>${r.precision.toFixed(2)}</td>
-            <td>${r.recall.toFixed(2)}</td>
-            <td><strong>${r.f1.toFixed(2)}</strong></td>
-            <td>${r.typeErr}</td>
-          </tr>
-        `).join("")}
+        ${ext.rows.map((r) => {
+          const isActive = activeSlice?.kind === "field" && activeSlice.key === r.field;
+          return `
+            <tr class="field-row${isActive ? " active" : ""}" data-field="${escapeHtml(r.field)}">
+              <td class="mono">${escapeHtml(r.field)}</td>
+              <td class="muted">${escapeHtml(r.type)}</td>
+              <td>${r.precision.toFixed(2)}</td>
+              <td>${r.recall.toFixed(2)}</td>
+              <td><strong>${r.f1.toFixed(2)}</strong></td>
+              <td>${r.typeErr}</td>
+            </tr>
+          `;
+        }).join("")}
       </tbody>
     </table>
   `;
 
+  const cmCell = (key, label, count, clsName) => {
+    const isActive = activeSlice?.kind === "bucket" && activeSlice.key === key;
+    return `<div class="cm-cell ${clsName}${isActive ? " active" : ""}" data-bucket="${key}"><strong>${count}</strong><span>${label}</span></div>`;
+  };
+
   els.confusionView.innerHTML = `
     <div class="cm-grid">
-      <div class="cm-cell cm-tp"><strong>${cls.tp}</strong><span>True Positive</span></div>
-      <div class="cm-cell cm-fp"><strong>${cls.fp}</strong><span>False Positive</span></div>
-      <div class="cm-cell cm-fn"><strong>${cls.fn}</strong><span>False Negative</span></div>
-      <div class="cm-cell cm-tn"><strong>${cls.tn}</strong><span>True Negative</span></div>
+      ${cmCell("TP", "True Positive", cls.tp, "cm-tp")}
+      ${cmCell("FP", "False Positive", cls.fp, "cm-fp")}
+      ${cmCell("FN", "False Negative", cls.fn, "cm-fn")}
+      ${cmCell("TN", "True Negative", cls.tn, "cm-tn")}
     </div>
   `;
 
   els.curvesView.innerHTML = renderCurvesSvg(cls.roc, cls.pr);
   els.eceView.innerHTML = renderEceSvg(cls.binStats);
+  renderSlice(ext, cls);
+
+  els.fieldTable.querySelectorAll(".field-row").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      activeSlice = { kind: "field", key: tr.dataset.field };
+      render();
+    });
+  });
+
+  els.confusionView.querySelectorAll(".cm-cell").forEach((cell) => {
+    cell.addEventListener("click", () => {
+      activeSlice = { kind: "bucket", key: cell.dataset.bucket };
+      render();
+    });
+  });
 }
 
 els.threshold.addEventListener("input", render);
 els.fileInput.addEventListener("change", async (e) => {
   const file = e.target.files?.[0];
-  if (file) { records = parseEvalText(await file.text(), file.name); render(); }
+  if (file) { records = parseEvalText(await file.text(), file.name); activeSlice = null; render(); }
 });
 
 window.addEventListener("dragover", (e) => { e.preventDefault(); document.body.classList.add("dragover"); });
@@ -90,7 +153,7 @@ window.addEventListener("drop", async (e) => {
   e.preventDefault();
   document.body.classList.remove("dragover");
   const file = e.dataTransfer?.files?.[0];
-  if (file) { records = parseEvalText(await file.text(), file.name); render(); }
+  if (file) { records = parseEvalText(await file.text(), file.name); activeSlice = null; render(); }
 });
 
 render();

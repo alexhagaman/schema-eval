@@ -57,3 +57,21 @@ th { color: var(--muted); font-weight: 600; }
 
 svg { width: 100%; height: auto; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; }
 .legend { display: flex; gap: 1rem; margin-top: 0.5rem; font-size: 0.78rem; color: var(--muted); }
+
+.slice-panel { margin-top: 1rem; }
+.cm-cell, .field-row { cursor: pointer; transition: border-color 120ms ease, background 120ms ease; }
+.cm-cell:hover, .cm-cell.active { border-color: var(--magenta); }
+.field-row:hover, .field-row.active { background: color-mix(in srgb, var(--magenta) 14%, transparent); }
+
+.muted { color: var(--muted); margin: 0; font-size: 0.85rem; }
+.slice-card {
+  padding: 0.65rem 0.75rem; border: 1px solid var(--border); border-left: 3px solid var(--orange);
+  border-radius: 6px; background: var(--bg); font-size: 0.8rem; margin-bottom: 0.55rem;
+}
+.slice-card:last-child { margin-bottom: 0; }
+.slice-meta { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 0.3rem; font-family: ui-monospace, monospace; }
+.slice-diff { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
+.slice-diff pre {
+  margin: 0.2rem 0 0; padding: 0.45rem; background: var(--panel); border-radius: 4px;
+  overflow-x: auto; font-family: ui-monospace, monospace; font-size: 0.76rem;
+}

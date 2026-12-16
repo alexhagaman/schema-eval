@@ -1,6 +1,34 @@
+export function inferSchema(records) {
+  const typeCounts = new Map();
+  for (const row of records) {
+    const truth = row.truth && typeof row.truth === "object" ? row.truth : null;
+    if (!truth) continue;
+    for (const [field, val] of Object.entries(truth)) {
+      if (val === null || val === undefined) continue;
+      const kind = Array.isArray(val) ? "array" : typeof val;
+      if (!typeCounts.has(field)) typeCounts.set(field, new Map());
+      const counts = typeCounts.get(field);
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+  }
+
+  const schema = {};
+  for (const [field, counts] of typeCounts.entries()) {
+    let bestType = "string";
+    let bestCount = -1;
+    for (const [kind, count] of counts.entries()) {
+      if (count > bestCount) { bestType = kind; bestCount = count; }
+    }
+    schema[field] = bestType;
+  }
+  return schema;
+}
+
 export function evaluateFields(records, schema) {
   const fields = Object.keys(schema);
-  const stats = Object.fromEntries(fields.map((f) => [f, { tp: 0, fp: 0, fn: 0, typeErr: 0 }]));
+  const stats = Object.fromEntries(
+    fields.map((f) => [f, { tp: 0, fp: 0, fn: 0, typeErr: 0, errors: [] }])
+  );
   let schemaValid = 0;
 
   for (const row of records) {
@@ -12,25 +40,27 @@ export function evaluateFields(records, schema) {
       const expectedType = schema[f];
       const hasPred = pred[f] !== undefined && pred[f] !== null && pred[f] !== "";
       const hasTruth = truth[f] !== undefined && truth[f] !== null && truth[f] !== "";
-      const typeOk = !hasPred || (expectedType === "array" ? Array.isArray(pred[f]) : typeof pred[f] === expectedType);
+      const actualType = Array.isArray(pred[f]) ? "array" : typeof pred[f];
+      const typeOk = !hasPred || actualType === expectedType;
 
       if (!typeOk) { stats[f].typeErr += 1; rowOk = false; }
       if (hasPred && hasTruth && JSON.stringify(pred[f]) === JSON.stringify(truth[f])) {
         stats[f].tp += 1;
-      } else {
+      } else if (hasPred || hasTruth) {
         if (hasPred) stats[f].fp += 1;
         if (hasTruth) stats[f].fn += 1;
+        stats[f].errors.push({ row, reason: !typeOk ? `type: ${actualType} ≠ ${expectedType}` : "mismatch" });
       }
     }
     if (rowOk) schemaValid += 1;
   }
 
   const rows = fields.map((f) => {
-    const { tp, fp, fn, typeErr } = stats[f];
+    const { tp, fp, fn, typeErr, errors } = stats[f];
     const p = tp + fp ? tp / (tp + fp) : 0;
     const r = tp + fn ? tp / (tp + fn) : 0;
     const f1 = p + r ? (2 * p * r) / (p + r) : 0;
-    return { field: f, precision: p, recall: r, f1, typeErr };
+    return { field: f, type: schema[f], precision: p, recall: r, f1, typeErr, errors };
   });
 
   const macroF1 = rows.reduce((s, r) => s + r.f1, 0) / (rows.length || 1);
@@ -38,13 +68,13 @@ export function evaluateFields(records, schema) {
 }
 
 export function evaluateClassification(records, threshold = 0.5, nBins = 10) {
-  let tp = 0, fp = 0, fn = 0, tn = 0;
+  const buckets = { TP: [], FP: [], FN: [], TN: [] };
   for (const r of records) {
     const predPos = r.prob >= threshold;
-    if (predPos && r.label === 1) tp += 1;
-    else if (predPos && r.label === 0) fp += 1;
-    else if (!predPos && r.label === 1) fn += 1;
-    else tn += 1;
+    if (predPos && r.label === 1) buckets.TP.push(r);
+    else if (predPos && r.label === 0) buckets.FP.push(r);
+    else if (!predPos && r.label === 1) buckets.FN.push(r);
+    else buckets.TN.push(r);
   }
 
   const totalPos = records.filter((r) => r.label === 1).length || 1;
@@ -86,5 +116,16 @@ export function evaluateClassification(records, threshold = 0.5, nBins = 10) {
     return { idx, count: b.count, conf, acc };
   });
 
-  return { tp, fp, fn, tn, auc, ece, roc, pr, binStats };
+  return {
+    tp: buckets.TP.length,
+    fp: buckets.FP.length,
+    fn: buckets.FN.length,
+    tn: buckets.TN.length,
+    buckets,
+    auc,
+    ece,
+    roc,
+    pr,
+    binStats,
+  };
 }
